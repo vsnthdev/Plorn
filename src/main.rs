@@ -35,10 +35,16 @@ const MIN_WINDOW_W: f32 = 760.0;
 const MIN_WINDOW_H: f32 = 560.0;
 
 const PAGE_PAD_X: f32 = 20.0;
+#[cfg(target_os = "windows")]
+const PAGE_PAD_TOP: f32 = 0.0;
+#[cfg(not(target_os = "windows"))]
 const PAGE_PAD_TOP: f32 = 3.0;
 const PAGE_PAD_BOTTOM: f32 = 12.0;
 const CONTENT_GAP: f32 = 12.0;
 
+#[cfg(target_os = "windows")]
+const TOP_BAR_H: f32 = 36.0;
+#[cfg(not(target_os = "windows"))]
 const TOP_BAR_H: f32 = 32.0;
 const TOP_FADE_HEIGHT: f32 = 78.0;
 const SCROLL_TOP_PAD: f32 = 72.0;
@@ -52,8 +58,34 @@ const GRID_GAP: f32 = 14.0;
 const LAYOUT_HYSTERESIS: f32 = 32.0;
 
 const MENU_BUTTON_SIZE: f32 = 26.0;
+#[cfg(not(target_os = "windows"))]
 const MENU_CORNER_INSET: f32 = 8.0;
 const MENU_W: f32 = 224.0;
+
+// The Windows merged titlebar has, from left to right: search, three-dot
+// trigger, minimize, maximize/restore, close. Reading from the top-right
+// corner inward gives close → maximize → minimize → three dots → search.
+#[cfg(target_os = "windows")]
+const WINDOW_CAPTION_BUTTON_W: f32 = 46.0;
+#[cfg(target_os = "windows")]
+const WINDOW_CAPTION_BUTTONS_W: f32 = WINDOW_CAPTION_BUTTON_W * 3.0;
+#[cfg(target_os = "windows")]
+const SEARCH_TOP_MARGIN: f32 = 0.0;
+#[cfg(not(target_os = "windows"))]
+const SEARCH_TOP_MARGIN: f32 = 4.0;
+#[cfg(target_os = "windows")]
+const SEARCH_RIGHT_MARGIN: f32 =
+    WINDOW_CAPTION_BUTTONS_W + 8.0 + MENU_BUTTON_SIZE + 8.0 - PAGE_PAD_X;
+#[cfg(not(target_os = "windows"))]
+const SEARCH_RIGHT_MARGIN: f32 = 22.0;
+#[cfg(target_os = "windows")]
+const MENU_TRIGGER_TOP: f32 = 5.0;
+#[cfg(not(target_os = "windows"))]
+const MENU_TRIGGER_TOP: f32 = MENU_CORNER_INSET;
+#[cfg(target_os = "windows")]
+const MENU_TRIGGER_RIGHT: f32 = WINDOW_CAPTION_BUTTONS_W + 8.0;
+#[cfg(not(target_os = "windows"))]
+const MENU_TRIGGER_RIGHT: f32 = MENU_CORNER_INSET;
 
 #[cfg(target_os = "macos")]
 const TRAFFIC_LIGHT_INSET: f32 = 64.0;
@@ -1000,6 +1032,128 @@ impl Element for SearchTextElement {
             scroll_x: prepaint.scroll_x,
         });
     }
+}
+
+#[cfg(target_os = "windows")]
+#[derive(Clone, Copy)]
+enum CaptionIcon {
+    Minimize,
+    Maximize,
+    Restore,
+    Close,
+}
+
+#[cfg(target_os = "windows")]
+fn caption_icon(icon: CaptionIcon) -> impl IntoElement {
+    canvas(
+        move |_, _, _| {},
+        move |bounds, _, window, _| {
+            let ox = bounds.origin.x.as_f32();
+            let oy = bounds.origin.y.as_f32();
+            let scale = bounds.size.width.as_f32() / 12.0;
+            let stroke = 1.1 * scale;
+            let p = |x: f32, y: f32| point(px(ox + x * scale), px(oy + y * scale));
+            let mut builder =
+                PathBuilder::stroke(px(stroke)).with_style(PathStyle::Stroke(StrokeOptions {
+                    line_width: stroke,
+                    line_cap: LineCap::Butt,
+                    line_join: LineJoin::Miter,
+                    ..Default::default()
+                }));
+            match icon {
+                CaptionIcon::Minimize => {
+                    builder.move_to(p(1.0, 6.0));
+                    builder.line_to(p(11.0, 6.0));
+                }
+                CaptionIcon::Maximize => {
+                    builder.move_to(p(1.0, 1.0));
+                    builder.line_to(p(11.0, 1.0));
+                    builder.line_to(p(11.0, 11.0));
+                    builder.line_to(p(1.0, 11.0));
+                    builder.close();
+                }
+                CaptionIcon::Restore => {
+                    // Front window (bottom-left).
+                    builder.move_to(p(1.0, 4.5));
+                    builder.line_to(p(1.0, 11.0));
+                    builder.line_to(p(7.5, 11.0));
+                    builder.line_to(p(7.5, 4.5));
+                    builder.close();
+                    // Back window bracket (top-right).
+                    builder.move_to(p(4.5, 4.5));
+                    builder.line_to(p(4.5, 1.0));
+                    builder.line_to(p(11.0, 1.0));
+                    builder.line_to(p(11.0, 7.5));
+                    builder.line_to(p(7.5, 7.5));
+                }
+                CaptionIcon::Close => {
+                    builder.move_to(p(1.0, 1.0));
+                    builder.line_to(p(11.0, 11.0));
+                    builder.move_to(p(11.0, 1.0));
+                    builder.line_to(p(1.0, 11.0));
+                }
+            }
+            if let Ok(path) = builder.build() {
+                window.paint_path(path, rgb(0xE2E8F0));
+            }
+        },
+    )
+    .size(px(12.0))
+    .flex_none()
+}
+
+#[cfg(target_os = "windows")]
+fn caption_button(area: WindowControlArea, icon: CaptionIcon, is_close: bool) -> impl IntoElement {
+    let id = match area {
+        WindowControlArea::Min => "window-minimize",
+        WindowControlArea::Max => "window-maximize",
+        _ => "window-close",
+    };
+    // These buttons rely on Windows' native non-client hit testing
+    // (`window_control_area`) so clicking, Snap Layouts, and maximize/restore
+    // toggling are handled by the platform while GPUI paints the chrome.
+    div()
+        .id(id)
+        .occlude()
+        .window_control_area(area)
+        .w(px(WINDOW_CAPTION_BUTTON_W))
+        .h(px(TOP_BAR_H))
+        .flex()
+        .items_center()
+        .justify_center()
+        .when(is_close, |el| el.hover(|style| style.bg(rgb(0xC42B1C))))
+        .when(!is_close, |el| el.hover(|style| style.bg(rgba(0xFFFFFF14))))
+        .child(caption_icon(icon))
+}
+
+#[cfg(target_os = "windows")]
+fn window_controls(maximized: bool) -> impl IntoElement {
+    div()
+        .absolute()
+        .top(px(0.0))
+        .right(px(0.0))
+        .h(px(TOP_BAR_H))
+        .flex()
+        .items_center()
+        .child(caption_button(
+            WindowControlArea::Min,
+            CaptionIcon::Minimize,
+            false,
+        ))
+        .child(caption_button(
+            WindowControlArea::Max,
+            if maximized {
+                CaptionIcon::Restore
+            } else {
+                CaptionIcon::Maximize
+            },
+            false,
+        ))
+        .child(caption_button(
+            WindowControlArea::Close,
+            CaptionIcon::Close,
+            true,
+        ))
 }
 
 /// Paints a smooth top-down scrim over scrolling content: nearly opaque behind
@@ -1973,8 +2127,8 @@ impl Render for ClusterDashboard {
             trigger_overlay = Some(
                 div()
                     .absolute()
-                    .top(px(MENU_CORNER_INSET))
-                    .right(px(MENU_CORNER_INSET))
+                    .top(px(MENU_TRIGGER_TOP))
+                    .right(px(MENU_TRIGGER_RIGHT))
                     .child(menu_trigger),
             );
         }
@@ -2016,8 +2170,8 @@ impl Render for ClusterDashboard {
             .flex_none()
             .w(px(220.0))
             .h(px(26.0))
-            .mt(px(4.0))
-            .mr(px(22.0))
+            .mt(px(SEARCH_TOP_MARGIN))
+            .mr(px(SEARCH_RIGHT_MARGIN))
             .pl(px(10.0))
             .pr(if has_accessory { px(6.0) } else { px(10.0) })
             .flex()
@@ -2132,9 +2286,12 @@ impl Render for ClusterDashboard {
                     drag.reset();
                     if event.click_count >= 2 {
                         drop(drag);
+                        #[cfg(not(target_os = "windows"))]
                         if !window.is_fullscreen() {
                             window.zoom_window();
                         }
+                        #[cfg(target_os = "windows")]
+                        let _ = window;
                         return;
                     }
                     drag.pending_origin = Some(event.position);
@@ -2390,8 +2547,8 @@ impl Render for ClusterDashboard {
         let menu_overlay = if self.menu_open {
             match (snapshot, menu_options) {
                 (Some(_), Some(options)) => {
-                    let menu_x = (viewport_w - 10.0 - MENU_W).max(12.0);
-                    let menu_y = MENU_CORNER_INSET + MENU_BUTTON_SIZE + 8.0;
+                    let menu_x = (viewport_w - MENU_TRIGGER_RIGHT - 2.0 - MENU_W).max(12.0);
+                    let menu_y = MENU_TRIGGER_TOP + MENU_BUTTON_SIZE + 8.0;
 
                     let mut menu = div()
                         .id("ns-menu-panel")
@@ -2653,6 +2810,11 @@ impl Render for ClusterDashboard {
             root = root.child(trigger);
         }
 
+        #[cfg(target_os = "windows")]
+        {
+            root = root.child(window_controls(window.is_maximized()));
+        }
+
         if let Some((backdrop_layer, menu_layer)) = menu_overlay {
             root = root.child(backdrop_layer).child(menu_layer);
         }
@@ -2708,7 +2870,16 @@ fn main() {
                 appears_transparent: true,
                 traffic_light_position: None,
             });
-            #[cfg(not(target_os = "macos"))]
+            // On Windows, `appears_transparent` makes GPUI remove the native
+            // caption (WM_NCCALCSIZE) while keeping borderless resize hit
+            // testing, so the app paints its own merged titlebar controls.
+            #[cfg(target_os = "windows")]
+            let titlebar = Some(TitlebarOptions {
+                title: Some("Plorn".into()),
+                appears_transparent: true,
+                traffic_light_position: None,
+            });
+            #[cfg(not(any(target_os = "macos", target_os = "windows")))]
             let titlebar = Some(TitlebarOptions {
                 title: Some("Plorn".into()),
                 ..Default::default()
